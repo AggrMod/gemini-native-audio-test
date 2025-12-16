@@ -1,0 +1,468 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Gemini 2.5 Flash Native Audio Test</title>
+  <style>
+    * { box-sizing: border-box; }
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+      max-width: 800px;
+      margin: 0 auto;
+      padding: 20px;
+      background: #1a1a2e;
+      color: #eee;
+      min-height: 100vh;
+    }
+    h1 { color: #4da6ff; margin-bottom: 5px; }
+    .subtitle { color: #888; margin-bottom: 20px; }
+    .card {
+      background: #16213e;
+      border-radius: 12px;
+      padding: 20px;
+      margin-bottom: 20px;
+    }
+    label { display: block; margin-bottom: 8px; color: #4da6ff; }
+    input, select {
+      width: 100%;
+      padding: 12px;
+      border: 1px solid #333;
+      border-radius: 8px;
+      background: #0f0f23;
+      color: #fff;
+      font-size: 16px;
+      margin-bottom: 15px;
+    }
+    button {
+      padding: 15px 30px;
+      font-size: 18px;
+      border: none;
+      border-radius: 8px;
+      cursor: pointer;
+      margin-right: 10px;
+      margin-bottom: 10px;
+      transition: all 0.2s;
+    }
+    .btn-primary {
+      background: #4da6ff;
+      color: #000;
+    }
+    .btn-primary:hover { background: #3d96ef; }
+    .btn-danger {
+      background: #ff4d4d;
+      color: #fff;
+    }
+    .btn-danger:hover { background: #ef3d3d; }
+    button:disabled {
+      opacity: 0.5;
+      cursor: not-allowed;
+    }
+    #status {
+      padding: 15px;
+      border-radius: 8px;
+      margin-bottom: 20px;
+      font-weight: bold;
+    }
+    .status-idle { background: #333; }
+    .status-connecting { background: #664d00; }
+    .status-connected { background: #006644; }
+    .status-error { background: #660000; }
+    #transcript {
+      background: #0f0f23;
+      border-radius: 8px;
+      padding: 15px;
+      min-height: 200px;
+      max-height: 400px;
+      overflow-y: auto;
+      font-family: monospace;
+      white-space: pre-wrap;
+    }
+    .user-msg { color: #4da6ff; }
+    .ai-msg { color: #4dff88; }
+    .system-msg { color: #888; font-style: italic; }
+    #visualizer {
+      width: 100%;
+      height: 60px;
+      background: #0f0f23;
+      border-radius: 8px;
+      margin-bottom: 15px;
+    }
+    .voice-grid {
+      display: grid;
+      grid-template-columns: repeat(4, 1fr);
+      gap: 10px;
+    }
+    .voice-btn {
+      padding: 10px;
+      background: #0f0f23;
+      border: 2px solid #333;
+      border-radius: 8px;
+      color: #fff;
+      cursor: pointer;
+      transition: all 0.2s;
+    }
+    .voice-btn:hover { border-color: #4da6ff; }
+    .voice-btn.selected {
+      border-color: #4da6ff;
+      background: #1a3a5c;
+    }
+    .voice-name { font-weight: bold; }
+    .voice-desc { font-size: 12px; color: #888; }
+  </style>
+</head>
+<body>
+  <h1>Gemini 2.5 Flash Native Audio</h1>
+  <p class="subtitle">Real-time voice conversation with Google's latest audio AI</p>
+
+  <div class="card">
+    <label for="apiKey">API Key</label>
+    <input type="password" id="apiKey" placeholder="Enter your Gemini API key" value="">
+    <small style="color: #666;">Get one at <a href="https://aistudio.google.com/apikey" target="_blank" style="color: #4da6ff;">aistudio.google.com/apikey</a></small>
+  </div>
+
+  <div class="card">
+    <label>Select Voice</label>
+    <div class="voice-grid" id="voiceGrid"></div>
+  </div>
+
+  <div id="status" class="status-idle">Ready to connect</div>
+
+  <canvas id="visualizer"></canvas>
+
+  <div style="margin-bottom: 20px;">
+    <button id="startBtn" class="btn-primary" onclick="startConversation()">🎤 Start Conversation</button>
+    <button id="stopBtn" class="btn-danger" onclick="stopConversation()" disabled>⏹ Stop</button>
+  </div>
+
+  <div class="card">
+    <label>Conversation</label>
+    <div id="transcript"><span class="system-msg">Click "Start Conversation" to begin...</span></div>
+  </div>
+
+  <script type="module">
+    const VOICES = [
+      { name: 'Puck', desc: 'Upbeat, energetic' },
+      { name: 'Charon', desc: 'Informative, clear' },
+      { name: 'Kore', desc: 'Firm, confident' },
+      { name: 'Fenrir', desc: 'Excitable, dynamic' },
+      { name: 'Aoede', desc: 'Breezy, natural' },
+      { name: 'Leda', desc: 'Youthful, energetic' },
+      { name: 'Orus', desc: 'Firm, decisive' },
+      { name: 'Zephyr', desc: 'Bright, cheerful' },
+    ];
+
+    let selectedVoice = 'Puck';
+    let audioContext, mediaStream, processor, websocket;
+    let isRunning = false;
+
+    // Populate voice grid
+    const voiceGrid = document.getElementById('voiceGrid');
+    VOICES.forEach((voice, i) => {
+      const btn = document.createElement('button');
+      btn.className = 'voice-btn' + (i === 0 ? ' selected' : '');
+      btn.innerHTML = `<div class="voice-name">${voice.name}</div><div class="voice-desc">${voice.desc}</div>`;
+      btn.onclick = () => {
+        document.querySelectorAll('.voice-btn').forEach(b => b.classList.remove('selected'));
+        btn.classList.add('selected');
+        selectedVoice = voice.name;
+      };
+      voiceGrid.appendChild(btn);
+    });
+
+    // Load saved API key
+    const savedKey = localStorage.getItem('gemini_api_key');
+    if (savedKey) document.getElementById('apiKey').value = savedKey;
+
+    // Audio visualizer
+    const canvas = document.getElementById('visualizer');
+    const ctx = canvas.getContext('2d');
+    let analyser, dataArray;
+
+    function drawVisualizer() {
+      if (!analyser) return;
+      requestAnimationFrame(drawVisualizer);
+
+      analyser.getByteFrequencyData(dataArray);
+      ctx.fillStyle = '#0f0f23';
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+      const barWidth = canvas.width / dataArray.length * 2.5;
+      let x = 0;
+
+      for (let i = 0; i < dataArray.length; i++) {
+        const barHeight = (dataArray[i] / 255) * canvas.height;
+        ctx.fillStyle = `rgb(77, ${150 + dataArray[i] / 2}, 255)`;
+        ctx.fillRect(x, canvas.height - barHeight, barWidth, barHeight);
+        x += barWidth + 1;
+      }
+    }
+
+    function setStatus(text, type) {
+      const status = document.getElementById('status');
+      status.textContent = text;
+      status.className = `status-${type}`;
+    }
+
+    function addMessage(text, type) {
+      const transcript = document.getElementById('transcript');
+      const msg = document.createElement('div');
+      msg.className = `${type}-msg`;
+      msg.textContent = text;
+      transcript.appendChild(msg);
+      transcript.scrollTop = transcript.scrollHeight;
+    }
+
+    window.startConversation = async function() {
+      const apiKey = document.getElementById('apiKey').value.trim();
+      if (!apiKey) {
+        alert('Please enter your API key');
+        return;
+      }
+
+      localStorage.setItem('gemini_api_key', apiKey);
+
+      document.getElementById('startBtn').disabled = true;
+      document.getElementById('stopBtn').disabled = false;
+      document.getElementById('transcript').innerHTML = '';
+
+      setStatus('Connecting...', 'connecting');
+      addMessage('Connecting to Gemini...', 'system');
+
+      try {
+        // Get microphone access
+        mediaStream = await navigator.mediaDevices.getUserMedia({ audio: true });
+        audioContext = new AudioContext({ sampleRate: 16000 });
+
+        // Set up audio analysis for visualizer
+        analyser = audioContext.createAnalyser();
+        analyser.fftSize = 256;
+        dataArray = new Uint8Array(analyser.frequencyBinCount);
+        const source = audioContext.createMediaStreamSource(mediaStream);
+        source.connect(analyser);
+        drawVisualizer();
+
+        // Connect to Gemini Live API via WebSocket
+        const model = 'gemini-2.5-flash-native-audio-preview-12-2025';
+        const wsUrl = `wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1alpha.GenerativeService.BidiGenerateContent?key=${apiKey}`;
+
+        websocket = new WebSocket(wsUrl);
+
+        websocket.onopen = () => {
+          setStatus('Connected - Speak now!', 'connected');
+          addMessage(`Connected with voice: ${selectedVoice}`, 'system');
+          isRunning = true;
+
+          // Send setup message
+          const setupMsg = {
+            setup: {
+              model: `models/${model}`,
+              generation_config: {
+                response_modalities: ['AUDIO'],
+                speech_config: {
+                  voice_config: {
+                    prebuilt_voice_config: {
+                      voice_name: selectedVoice
+                    }
+                  }
+                }
+              }
+            }
+          };
+          websocket.send(JSON.stringify(setupMsg));
+
+          // Start sending audio
+          startAudioCapture();
+        };
+
+        websocket.onmessage = async (event) => {
+          try {
+            let data;
+
+            // Handle Blob - convert to text first (it's JSON wrapped)
+            if (event.data instanceof Blob) {
+              const text = await event.data.text();
+              try {
+                data = JSON.parse(text);
+              } catch {
+                console.log('Raw blob data:', event.data.size, 'bytes');
+                return;
+              }
+            } else {
+              data = JSON.parse(event.data);
+            }
+
+            console.log('Received:', Object.keys(data));
+
+            // Handle setup complete
+            if (data.setupComplete) {
+              addMessage('Setup complete - listening...', 'system');
+            }
+
+            // Handle audio response (base64 encoded)
+            if (data.serverContent?.modelTurn?.parts) {
+              for (const part of data.serverContent.modelTurn.parts) {
+                if (part.inlineData?.data) {
+                  console.log('Playing audio from JSON...');
+                  await playAudio(part.inlineData.data);
+                }
+                if (part.text) {
+                  addMessage(`Gemini: ${part.text}`, 'ai');
+                }
+              }
+            }
+
+            // Handle transcription
+            if (data.serverContent?.outputTranscription?.text) {
+              addMessage(`Gemini: ${data.serverContent.outputTranscription.text}`, 'ai');
+            }
+
+            // Handle turn complete
+            if (data.serverContent?.turnComplete) {
+              console.log('Turn complete');
+            }
+          } catch (err) {
+            console.error('Message parse error:', err, event.data);
+          }
+        };
+
+        websocket.onerror = (error) => {
+          console.error('WebSocket error:', error);
+          setStatus('Connection error', 'error');
+          addMessage('Connection error - check console', 'system');
+        };
+
+        websocket.onclose = () => {
+          setStatus('Disconnected', 'idle');
+          addMessage('Disconnected', 'system');
+          stopConversation();
+        };
+
+      } catch (error) {
+        console.error('Error:', error);
+        setStatus('Error: ' + error.message, 'error');
+        addMessage('Error: ' + error.message, 'system');
+        stopConversation();
+      }
+    };
+
+    function startAudioCapture() {
+      const source = audioContext.createMediaStreamSource(mediaStream);
+      processor = audioContext.createScriptProcessor(4096, 1, 1);
+
+      processor.onaudioprocess = (e) => {
+        if (!isRunning || websocket?.readyState !== WebSocket.OPEN) return;
+
+        const inputData = e.inputBuffer.getChannelData(0);
+        const pcmData = new Int16Array(inputData.length);
+
+        for (let i = 0; i < inputData.length; i++) {
+          pcmData[i] = Math.max(-32768, Math.min(32767, inputData[i] * 32768));
+        }
+
+        const base64Audio = btoa(String.fromCharCode(...new Uint8Array(pcmData.buffer)));
+
+        websocket.send(JSON.stringify({
+          realtimeInput: {
+            mediaChunks: [{
+              mimeType: 'audio/pcm',
+              data: base64Audio
+            }]
+          }
+        }));
+      };
+
+      source.connect(processor);
+      processor.connect(audioContext.destination);
+    }
+
+    // Smooth audio playback with buffering
+    let playbackCtx = null;
+    let scheduledTime = 0;
+    const BUFFER_AHEAD = 0.1; // Schedule 100ms ahead
+
+    async function playAudio(base64Data) {
+      try {
+        // Initialize playback context once
+        if (!playbackCtx) {
+          playbackCtx = new AudioContext({ sampleRate: 24000 });
+          scheduledTime = playbackCtx.currentTime;
+        }
+
+        // Decode base64 to bytes
+        const binaryStr = atob(base64Data);
+        const bytes = new Uint8Array(binaryStr.length);
+        for (let i = 0; i < binaryStr.length; i++) {
+          bytes[i] = binaryStr.charCodeAt(i);
+        }
+
+        // Ensure even byte length for Int16
+        const validLength = bytes.length - (bytes.length % 2);
+        if (validLength === 0) return;
+
+        // Convert to Int16 PCM
+        const int16Data = new Int16Array(bytes.buffer, 0, validLength / 2);
+
+        // Create audio buffer
+        const audioBuffer = playbackCtx.createBuffer(1, int16Data.length, 24000);
+        const channelData = audioBuffer.getChannelData(0);
+
+        // Convert Int16 to Float32
+        for (let i = 0; i < int16Data.length; i++) {
+          channelData[i] = int16Data[i] / 32768.0;
+        }
+
+        // Schedule playback smoothly
+        const source = playbackCtx.createBufferSource();
+        source.buffer = audioBuffer;
+        source.connect(playbackCtx.destination);
+
+        // If we've fallen behind, catch up
+        if (scheduledTime < playbackCtx.currentTime) {
+          scheduledTime = playbackCtx.currentTime + BUFFER_AHEAD;
+        }
+
+        source.start(scheduledTime);
+        scheduledTime += audioBuffer.duration;
+
+      } catch (err) {
+        console.error('Audio playback error:', err);
+      }
+    }
+
+    window.stopConversation = function() {
+      isRunning = false;
+      scheduledTime = 0;
+
+      if (websocket) {
+        websocket.close();
+        websocket = null;
+      }
+
+      if (processor) {
+        processor.disconnect();
+        processor = null;
+      }
+
+      if (mediaStream) {
+        mediaStream.getTracks().forEach(track => track.stop());
+        mediaStream = null;
+      }
+
+      if (audioContext) {
+        audioContext.close();
+        audioContext = null;
+      }
+
+      if (playbackCtx) {
+        playbackCtx.close();
+        playbackCtx = null;
+      }
+
+      document.getElementById('startBtn').disabled = false;
+      document.getElementById('stopBtn').disabled = true;
+      setStatus('Ready to connect', 'idle');
+    };
+  </script>
+</body>
+</html>
